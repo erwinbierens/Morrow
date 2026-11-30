@@ -7,7 +7,7 @@
 
   Open a `.md` file, settle into a clean reading view, and make changes whenever inspiration strikes.
 
-  [Download for macOS](https://github.com/erwinbierens/Morrow/releases/tag/v0.2.1) · [Explore the source](https://github.com/erwinbierens/Morrow)
+  [Download for macOS](https://github.com/erwinbierens/Morrow/releases/tag/v0.2.2) · [Explore the source](https://github.com/erwinbierens/Morrow)
 </div>
 
 ---
@@ -58,7 +58,7 @@ Morrow displays all three as interactive tasks; `[*]` is read as checked. Click 
 
 ## Updates
 
-Morrow looks for a newer GitHub release when it opens. You can also use **Updates** to check manually. When a newer version is available, Morrow downloads `Morrow.pkg`, checks it against the SHA-256 digest published by GitHub, and opens the macOS installer for you to finish the update.
+Morrow looks for a newer GitHub release when it opens. You can also choose **Morrow → Check for Updates…** to check manually. When a newer version is available, Morrow downloads `Morrow.pkg`, checks it against the SHA-256 digest published by GitHub, and opens the macOS installer for you to finish the update.
 
 ## Build from source
 

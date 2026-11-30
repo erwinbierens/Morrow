@@ -223,6 +223,18 @@ final class ReaderModel: ObservableObject {
         checkForUpdates(silent: true)
     }
 
+    func showAbout() {
+        let alert = NSAlert()
+        alert.messageText = "About Morrow"
+        alert.informativeText = "Morrow \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")\nA calm Markdown reader and editor for macOS.\n\nSource code and releases are available on GitHub."
+        alert.addButton(withTitle: "View on GitHub")
+        alert.addButton(withTitle: "Close")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "https://github.com/erwinbierens/Morrow") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     func checkForUpdates(silent: Bool = false) {
         guard !isCheckingUpdates, !isDownloadingUpdate else { return }
         isCheckingUpdates = true
@@ -350,12 +362,6 @@ private struct ReaderView: View {
                 }
                 .disabled(!model.isDirty)
                 Button {
-                    model.checkForUpdates()
-                } label: {
-                    Label(model.isDownloadingUpdate ? "Downloading" : "Updates", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .disabled(model.isCheckingUpdates || model.isDownloadingUpdate)
-                Button {
                     model.isDark.toggle()
                 } label: {
                     Image(systemName: model.isDark ? "sun.max" : "moon")
@@ -413,6 +419,13 @@ struct MorrowApp: App {
                 .onAppear { model.checkOnLaunch() }
         }
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Morrow", action: model.showAbout)
+            }
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { model.checkForUpdates() }
+                    .disabled(model.isCheckingUpdates || model.isDownloadingUpdate)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Document", action: model.newDocument)
                     .keyboardShortcut("n", modifiers: .command)
