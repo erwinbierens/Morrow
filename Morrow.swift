@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
@@ -39,7 +40,28 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var isPasted = false
     @Published private(set) var isUntitled = false
     @Published private(set) var isDirty = false
+    @Published private(set) var hasExternalConflict = false
+    @Published private(set) var recentFiles: [URL] = []
+    @Published var isFindVisible = false
+    @Published var findQuery = ""
+    @Published private(set) var findRequest = 0
+    @Published private(set) var findBackwards = false
+    @Published private(set) var headingTarget: String?
+    @Published private(set) var headingRequest = 0
     private var checkedOnLaunch = false
+    private var savedMarkdown: String?
+    private var autosaveTask: Task<Void, Never>?
+    private var fileMonitor: Timer?
+    weak var webView: WKWebView?
+
+    init() {
+        recentFiles = (UserDefaults.standard.stringArray(forKey: "MorrowRecentFiles") ?? [])
+            .map(URL.init(fileURLWithPath:))
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        fileMonitor = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkExternalChanges() }
+        }
+    }
 
     var title: String {
         let name = fileURL?.lastPathComponent ?? (isUntitled ? "Untitled.md" : isPasted ? "Pasted Markdown" : "Welcome.md")
@@ -100,9 +122,11 @@ final class ReaderModel: ObservableObject {
         th, td { border: 1px solid \(border); padding: .5em .8em; text-align: left; }
         th { background: \(code); }
         @media (max-width: 680px) { body { padding: 12px 10px 50px; } article { padding: 32px 26px 50px; } }
-        </style></head><body><article>\(renderMarkdown(markdown))</article></body></html>
+        </style></head><body><article>\(preparedMarkdown(markdown, relativeTo: fileURL).html)</article></body></html>
         """
     }
+
+    var headings: [MarkdownHeading] { preparedMarkdown(markdown, relativeTo: nil).headings }
 
     func open() {
         let panel = NSOpenPanel()
@@ -117,12 +141,17 @@ final class ReaderModel: ObservableObject {
     func load(_ url: URL) {
         guard confirmDiscardChanges() else { return }
         do {
-            markdown = try String(contentsOf: url, encoding: .utf8)
-            fileURL = url
+            let text = try String(contentsOf: url, encoding: .utf8)
+            autosaveTask?.cancel()
+            markdown = text
+            fileURL = url.standardizedFileURL
+            savedMarkdown = text
             isPasted = false
             isUntitled = false
             isDirty = false
+            hasExternalConflict = false
             errorMessage = nil
+            rememberRecentFile(url)
         } catch {
             errorMessage = "Could not open file: \(error.localizedDescription)"
         }
@@ -136,6 +165,9 @@ final class ReaderModel: ObservableObject {
         guard confirmDiscardChanges() else { return }
         markdown = text
         fileURL = nil
+        savedMarkdown = nil
+        autosaveTask?.cancel()
+        hasExternalConflict = false
         isPasted = true
         isUntitled = false
         isDirty = true
@@ -146,6 +178,7 @@ final class ReaderModel: ObservableObject {
         guard markdown != text else { return }
         markdown = text
         isDirty = true
+        scheduleAutosave()
     }
 
     func toggleTask(at index: Int) {
@@ -157,6 +190,9 @@ final class ReaderModel: ObservableObject {
         guard confirmDiscardChanges() else { return }
         markdown = "# Untitled\n\n- [ ] First task\n"
         fileURL = nil
+        savedMarkdown = nil
+        autosaveTask?.cancel()
+        hasExternalConflict = false
         isPasted = false
         isUntitled = true
         isDirty = true
@@ -166,26 +202,48 @@ final class ReaderModel: ObservableObject {
     @discardableResult
     func save() -> Bool {
         guard let fileURL else { return saveAs() }
-        return write(to: fileURL)
+        return write(to: fileURL, interactively: true)
     }
 
     @discardableResult
     func saveAs() -> Bool {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.init(filenameExtension: "md")!]
-        panel.nameFieldStringValue = fileURL?.lastPathComponent ?? "Untitled.md"
+        panel.nameFieldStringValue = hasExternalConflict
+            ? "\(fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled") copy.md"
+            : fileURL?.lastPathComponent ?? "Untitled.md"
         guard panel.runModal() == .OK, let url = panel.url else { return false }
-        return write(to: url)
+        return write(to: url, interactively: true)
     }
 
-    private func write(to url: URL) -> Bool {
+    private func write(to url: URL, interactively: Bool) -> Bool {
+        if url.standardizedFileURL == fileURL?.standardizedFileURL,
+           let savedMarkdown,
+           (try? String(contentsOf: url, encoding: .utf8)) != savedMarkdown {
+            hasExternalConflict = true
+            guard interactively else { return false }
+            let alert = NSAlert()
+            alert.messageText = "This file changed outside Morrow"
+            alert.informativeText = "Saving now would replace those changes. You can save your version to another file instead."
+            alert.addButton(withTitle: "Save a Copy…")
+            alert.addButton(withTitle: "Overwrite")
+            alert.addButton(withTitle: "Cancel")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: return saveAs()
+            case .alertSecondButtonReturn: break
+            default: return false
+            }
+        }
         do {
             try markdown.write(to: url, atomically: true, encoding: .utf8)
-            fileURL = url
+            fileURL = url.standardizedFileURL
+            savedMarkdown = markdown
             isPasted = false
             isUntitled = false
             isDirty = false
+            hasExternalConflict = false
             errorMessage = nil
+            rememberRecentFile(url)
             return true
         } catch {
             errorMessage = "Could not save file: \(error.localizedDescription)"
@@ -208,13 +266,109 @@ final class ReaderModel: ObservableObject {
         }
     }
 
+    private func scheduleAutosave() {
+        autosaveTask?.cancel()
+        guard fileURL != nil, !hasExternalConflict else { return }
+        autosaveTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled, let fileURL, isDirty, !hasExternalConflict else { return }
+            _ = write(to: fileURL, interactively: false)
+        }
+    }
+
+    private func checkExternalChanges() {
+        guard let fileURL, let savedMarkdown else { return }
+        guard let diskText = try? String(contentsOf: fileURL, encoding: .utf8) else {
+            hasExternalConflict = true
+            return
+        }
+        guard diskText != savedMarkdown else {
+            hasExternalConflict = false
+            return
+        }
+        if isDirty {
+            hasExternalConflict = true
+        } else {
+            markdown = diskText
+            self.savedMarkdown = diskText
+            hasExternalConflict = false
+        }
+    }
+
+    func reloadFromDisk() {
+        guard let fileURL else { return }
+        if isDirty {
+            let alert = NSAlert()
+            alert.messageText = "Discard your unsaved changes?"
+            alert.informativeText = "Morrow will load the version currently on disk."
+            alert.addButton(withTitle: "Reload")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        autosaveTask?.cancel()
+        do {
+            let text = try String(contentsOf: fileURL, encoding: .utf8)
+            markdown = text
+            savedMarkdown = text
+            isDirty = false
+            hasExternalConflict = false
+        } catch {
+            errorMessage = "Could not reload file: \(error.localizedDescription)"
+        }
+    }
+
+    private func rememberRecentFile(_ url: URL) {
+        let url = url.standardizedFileURL
+        recentFiles.removeAll { $0 == url }
+        recentFiles.insert(url, at: 0)
+        recentFiles = Array(recentFiles.prefix(10))
+        UserDefaults.standard.set(recentFiles.map(\.path), forKey: "MorrowRecentFiles")
+    }
+
+    func clearRecentFiles() {
+        recentFiles = []
+        UserDefaults.standard.removeObject(forKey: "MorrowRecentFiles")
+    }
+
+    func showFind() { isFindVisible = true }
+
+    func findNext(backwards: Bool = false) {
+        guard !findQuery.isEmpty else { return }
+        findBackwards = backwards
+        findRequest += 1
+    }
+
+    func navigate(to heading: MarkdownHeading) {
+        headingTarget = heading.id
+        headingRequest += 1
+    }
+
+    func exportPDF() {
+        guard let webView else {
+            errorMessage = "The preview is not ready yet."
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = (fileURL?.deletingPathExtension().lastPathComponent ?? "Morrow") + ".pdf"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        webView.createPDF(configuration: WKPDFConfiguration()) { [weak self] result in
+            do {
+                let data = try result.get()
+                try data.write(to: url, options: .atomic)
+            } catch {
+                self?.errorMessage = "Could not export PDF: \(error.localizedDescription)"
+            }
+        }
+    }
+
     func copyMarkdownSource() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(markdown, forType: .string)
     }
 
     func reload() {
-        if let fileURL { load(fileURL) }
+        reloadFromDisk()
     }
 
     func checkOnLaunch() {
@@ -283,30 +437,85 @@ final class ReaderModel: ObservableObject {
 
 private struct MarkdownWebView: NSViewRepresentable {
     let html: String
+    let baseURL: URL?
+    let findQuery: String
+    let findRequest: Int
+    let findBackwards: Bool
+    let headingTarget: String?
+    let headingRequest: Int
     let onToggleTask: (Int) -> Void
+    let onOpenMarkdown: (URL) -> Void
+    let onWebViewReady: (WKWebView) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onToggleTask: onToggleTask) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onToggleTask: onToggleTask, onOpenMarkdown: onOpenMarkdown)
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let view = WKWebView()
         view.navigationDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
+        onWebViewReady(view)
         return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
         context.coordinator.onToggleTask = onToggleTask
-        guard context.coordinator.lastHTML != html else { return }
-        context.coordinator.lastHTML = html
-        view.loadHTMLString(html, baseURL: nil)
+        context.coordinator.onOpenMarkdown = onOpenMarkdown
+        onWebViewReady(view)
+        let needsLoad = context.coordinator.lastHTML != html || context.coordinator.lastBaseURL != baseURL
+        if needsLoad {
+            context.coordinator.lastHTML = html
+            context.coordinator.lastBaseURL = baseURL
+            view.loadHTMLString(html, baseURL: baseURL)
+        }
+        if context.coordinator.lastHeadingRequest != headingRequest {
+            context.coordinator.lastHeadingRequest = headingRequest
+            context.coordinator.pendingHeading = headingTarget
+            if !needsLoad { context.coordinator.scrollToHeading(in: view) }
+        }
+        if context.coordinator.lastFindQuery != findQuery || context.coordinator.lastFindRequest != findRequest {
+            context.coordinator.lastFindQuery = findQuery
+            context.coordinator.lastFindRequest = findRequest
+            context.coordinator.pendingFind = (findQuery, findBackwards)
+            if !needsLoad { context.coordinator.find(in: view) }
+        }
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         var lastHTML = ""
+        var lastBaseURL: URL?
+        var lastFindQuery = ""
+        var lastFindRequest = 0
+        var lastHeadingRequest = 0
+        var pendingHeading: String?
+        var pendingFind: (query: String, backwards: Bool)?
         var onToggleTask: (Int) -> Void
+        var onOpenMarkdown: (URL) -> Void
 
-        init(onToggleTask: @escaping (Int) -> Void) {
+        init(onToggleTask: @escaping (Int) -> Void, onOpenMarkdown: @escaping (URL) -> Void) {
             self.onToggleTask = onToggleTask
+            self.onOpenMarkdown = onOpenMarkdown
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            scrollToHeading(in: webView)
+            find(in: webView)
+        }
+
+        func scrollToHeading(in webView: WKWebView) {
+            guard let id = pendingHeading else { return }
+            pendingHeading = nil
+            webView.evaluateJavaScript("document.getElementById('\(id)')?.scrollIntoView({behavior:'smooth'})")
+        }
+
+        func find(in webView: WKWebView) {
+            guard let pendingFind else { return }
+            self.pendingFind = nil
+            let configuration = WKFindConfiguration()
+            configuration.backwards = pendingFind.backwards
+            configuration.wraps = true
+            webView.find(pendingFind.query, configuration: configuration) { _ in }
         }
 
         func webView(
@@ -318,6 +527,15 @@ private struct MarkdownWebView: NSViewRepresentable {
                let url = navigationAction.request.url {
                 if url.scheme == "morrow-task", let index = Int(url.lastPathComponent) {
                     onToggleTask(index)
+                    decisionHandler(.cancel)
+                    return
+                }
+                if url.isFileURL {
+                    if ["md", "markdown"].contains(url.pathExtension.lowercased()) {
+                        onOpenMarkdown(url)
+                    } else {
+                        NSWorkspace.shared.open(url)
+                    }
                     decisionHandler(.cancel)
                     return
                 }
@@ -334,6 +552,24 @@ private struct MarkdownWebView: NSViewRepresentable {
 
 private struct ReaderView: View {
     @ObservedObject var model: ReaderModel
+    @State private var showOutline = false
+    @State private var isDropTargeted = false
+    @FocusState private var findFocused: Bool
+
+    private var preview: some View {
+        MarkdownWebView(
+            html: model.pageHTML,
+            baseURL: model.fileURL?.deletingLastPathComponent(),
+            findQuery: model.isFindVisible ? model.findQuery : "",
+            findRequest: model.findRequest,
+            findBackwards: model.findBackwards,
+            headingTarget: model.headingTarget,
+            headingRequest: model.headingRequest,
+            onToggleTask: model.toggleTask,
+            onOpenMarkdown: model.load,
+            onWebViewReady: { model.webView = $0 }
+        )
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -343,6 +579,12 @@ private struct ReaderView: View {
                     Text(model.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 }
                 Spacer()
+                Button {
+                    showOutline.toggle()
+                } label: {
+                    Label("Outline", systemImage: "list.bullet.indent")
+                }
+                .help("Show or hide the document outline")
                 if model.fileURL != nil {
                     Button(action: model.reload) { Label("Reload", systemImage: "arrow.clockwise") }
                 }
@@ -371,31 +613,94 @@ private struct ReaderView: View {
             .padding(.horizontal, 22)
             .padding(.vertical, 13)
             Divider()
-            if model.isEditing {
-                HSplitView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("MARKDOWN SOURCE")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 11)
-                        Divider()
-                        TextEditor(text: Binding(
-                            get: { model.markdown },
-                            set: { model.editMarkdown($0) }
-                        ))
-                        .font(.system(size: 14, design: .monospaced))
-                        .padding(12)
-                    }
-                    .frame(minWidth: 310)
-                    MarkdownWebView(html: model.pageHTML, onToggleTask: model.toggleTask)
-                        .frame(minWidth: 400)
+            if model.isFindVisible {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                    TextField("Find in document", text: $model.findQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($findFocused)
+                        .onSubmit { model.findNext() }
+                    Button("Previous") { model.findNext(backwards: true) }
+                    Button("Next") { model.findNext() }
+                    Button("Done") { model.isFindVisible = false; model.findQuery = "" }
                 }
-            } else {
-                MarkdownWebView(html: model.pageHTML, onToggleTask: model.toggleTask)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 8)
+            }
+            if model.hasExternalConflict {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text("This file changed outside Morrow. Your edits are still here.")
+                    Spacer()
+                    Button("Reload from Disk", action: model.reloadFromDisk)
+                    Button("Save a Copy…") { _ = model.saveAs() }
+                }
+                .padding(10)
+                .background(.yellow.opacity(0.15))
+            }
+            HStack(spacing: 0) {
+                if showOutline {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            Text("OUTLINE")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.bottom, 8)
+                            ForEach(model.headings) { heading in
+                                Button {
+                                    model.navigate(to: heading)
+                                } label: {
+                                    Text(heading.title)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.leading, CGFloat(heading.level - 1) * 12)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.vertical, 4)
+                            }
+                        }
+                        .padding(16)
+                    }
+                    .frame(width: 230)
+                    Divider()
+                }
+                if model.isEditing {
+                    HSplitView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("MARKDOWN SOURCE")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 11)
+                            Divider()
+                            TextEditor(text: Binding(
+                                get: { model.markdown },
+                                set: { model.editMarkdown($0) }
+                            ))
+                            .font(.system(size: 14, design: .monospaced))
+                            .padding(12)
+                        }
+                        .frame(minWidth: 310)
+                        preview.frame(minWidth: 400)
+                    }
+                } else {
+                    preview
+                }
             }
         }
         .frame(minWidth: 900, minHeight: 520)
+        .onChange(of: model.isFindVisible) { _, visible in
+            if visible { findFocused = true }
+        }
+        .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted) { providers in
+            guard let provider = providers.first else { return false }
+            provider.loadObject(ofClass: NSURL.self) { item, _ in
+                let url = item as? URL
+                guard let url, ["md", "markdown"].contains(url.pathExtension.lowercased()) else { return }
+                DispatchQueue.main.async { model.load(url) }
+            }
+            return true
+        }
         .preferredColorScheme(model.isDark ? .dark : .light)
         .alert("Morrow", isPresented: Binding(
             get: { model.errorMessage != nil },
@@ -431,14 +736,32 @@ struct MorrowApp: App {
                     .keyboardShortcut("n", modifiers: .command)
                 Button("Open File…", action: model.open)
                     .keyboardShortcut("o", modifiers: .command)
+                Menu("Open Recent") {
+                    ForEach(model.recentFiles, id: \.path) { url in
+                        Button(url.lastPathComponent) { model.load(url) }
+                    }
+                    if !model.recentFiles.isEmpty {
+                        Divider()
+                        Button("Clear Menu", action: model.clearRecentFiles)
+                    }
+                }
                 Button("Save") { _ = model.save() }
                     .keyboardShortcut("s", modifiers: .command)
                 Button("Save As…") { _ = model.saveAs() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Export as PDF…", action: model.exportPDF)
                 Divider()
                 Button("Reload", action: model.reload)
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(model.fileURL == nil)
+            }
+            CommandMenu("Navigate") {
+                Button("Find…", action: model.showFind)
+                    .keyboardShortcut("f", modifiers: .command)
+                Button("Find Next") { model.findNext() }
+                    .keyboardShortcut("g", modifiers: .command)
+                Button("Find Previous") { model.findNext(backwards: true) }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
             }
         }
         .defaultSize(width: 1100, height: 760)

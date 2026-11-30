@@ -7,7 +7,7 @@
 
   Open a `.md` file, settle into a clean reading view, and make changes whenever inspiration strikes.
 
-  [Download for macOS](https://github.com/erwinbierens/Morrow/releases/tag/v0.2.2) · [Explore the source](https://github.com/erwinbierens/Morrow)
+  [Download for macOS](https://github.com/erwinbierens/Morrow/releases/tag/v0.3.0) · [Explore the source](https://github.com/erwinbierens/Morrow)
 </div>
 
 ---
@@ -21,6 +21,10 @@
 | ☑️ **Make progress visible** | Click task checkboxes in the preview to update the Markdown source. |
 | 📋 **Take it anywhere** | Copy rendered text or the full source, and preview Markdown from your clipboard. |
 | 🔄 **Stay current** | Check for a new GitHub release from inside Morrow. |
+| 🧭 **Find your way** | Search with ⌘F and jump between headings in the outline. |
+| 🖼️ **Keep images nearby** | Show images stored beside your Markdown file and open relative links. |
+| 🗂️ **Return quickly** | Open recent files or drop a Markdown file onto the window. |
+| 📄 **Share a polished page** | Export the rendered document as a PDF. |
 
 ## Get started
 
@@ -28,7 +32,7 @@
 2. Run the installer, then open **Morrow** from Applications.
 3. Choose **Open File** or press **⌘O** to open a Markdown file.
 
-The v0.2.1 installer is signed with Developer ID and notarized by Apple. If you downloaded an older unsigned preview, use the new installer instead.
+The installer is signed with Developer ID and notarized by Apple. If you downloaded an older unsigned preview, use the new installer instead.
 
 Need a quick look at some text? **Paste Markdown** (⌘⇧V) opens a preview of what's on your clipboard. To change a document, choose **Edit**; the source and preview appear side by side.
 
@@ -38,6 +42,7 @@ Need a quick look at some text? **Paste Markdown** (⌘⇧V) opens a preview of 
 | --- | --- |
 | New document | ⌘N |
 | Open file | ⌘O |
+| Find in document | ⌘F |
 | Save | ⌘S |
 | Save as | ⌘⇧S |
 | Reload open file | ⌘R |
@@ -45,6 +50,12 @@ Need a quick look at some text? **Paste Markdown** (⌘⇧V) opens a preview of 
 | Copy source | ⌘⇧C |
 
 Select rendered text and press **⌘C** to copy what you see. The moon button switches between light and dark mode.
+
+### Read and share
+
+Choose **Outline** to navigate long documents by heading. Relative Markdown links open in Morrow, and local images such as `![Sketch](images/sketch.png)` display beside your text. You can open a `.md` file by dropping it onto the window or return to it through **File → Open Recent**. Choose **File → Export as PDF…** to share the current rendered page.
+
+Morrow automatically saves edits to an existing file after a short pause. If another app changes that file while you have unsaved edits, Morrow stops autosaving and offers **Reload from Disk** or **Save a Copy…**. New and pasted documents still need a filename before Morrow can save them.
 
 ### Check things off
 
@@ -69,13 +80,13 @@ zsh build.sh
 zsh package.sh
 ```
 
-The included installer was built for Apple Silicon and tested on macOS 27.2. This preview supports standard CommonMark; Markdown tables and local images are not yet supported. `build.sh` creates a local test build; `release.sh` creates the signed, notarized installer.
+The included installer was built for Apple Silicon and tested on macOS 27.2. This preview supports standard CommonMark; GitHub-specific table syntax is not yet supported. `build.sh` creates a local test build; `release.sh` creates the signed, notarized installer.
 
 ### Signed releases
 
 For future releases, install both **Developer ID Application** and **Developer ID Installer** certificates in your macOS keychain and create a `notarytool` keychain profile. Set `MORROW_APP_IDENTITY`, `MORROW_INSTALLER_IDENTITY`, and `MORROW_NOTARY_PROFILE` to their names, then run `zsh release.sh`. The script signs the app and package, submits the package to Apple for notarization, staples the ticket, checks Gatekeeper acceptance, and prints the package checksum. Upload the resulting `Morrow.pkg` to a new GitHub release.
 
-See [Apple's notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) for certificate and profile setup. The v0.2.1 release was accepted by Apple's notary service and passed Gatekeeper's installer check.
+See [Apple's notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) for certificate and profile setup. The v0.3.0 release was accepted by Apple's notary service and passed Gatekeeper's installer check.
 
 ---
 
