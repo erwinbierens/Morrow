@@ -1,11 +1,34 @@
 import Foundation
 
-@_silgen_name("cmark_markdown_to_html")
-private func cmarkMarkdownToHTML(
-    _ text: UnsafePointer<CChar>,
-    _ length: Int,
-    _ options: Int32
-) -> UnsafeMutablePointer<CChar>?
+@_silgen_name("cmark_gfm_core_extensions_ensure_registered")
+private func registerGFMExtensions()
+
+@_silgen_name("cmark_find_syntax_extension")
+private func findGFMExtension(_ name: UnsafePointer<CChar>) -> OpaquePointer?
+
+@_silgen_name("cmark_parser_new")
+private func newMarkdownParser(_ options: Int32) -> OpaquePointer?
+
+@_silgen_name("cmark_parser_attach_syntax_extension")
+private func attachGFMExtension(_ parser: OpaquePointer, _ extensionPointer: OpaquePointer) -> Int32
+
+@_silgen_name("cmark_parser_feed")
+private func feedMarkdownParser(_ parser: OpaquePointer, _ text: UnsafePointer<CChar>, _ length: Int)
+
+@_silgen_name("cmark_parser_finish")
+private func finishMarkdownParser(_ parser: OpaquePointer) -> OpaquePointer?
+
+@_silgen_name("cmark_parser_get_syntax_extensions")
+private func parserExtensions(_ parser: OpaquePointer) -> OpaquePointer?
+
+@_silgen_name("cmark_render_html")
+private func renderGFMHTML(_ document: OpaquePointer, _ options: Int32, _ extensions: OpaquePointer?) -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("cmark_node_free")
+private func freeMarkdownNode(_ document: OpaquePointer)
+
+@_silgen_name("cmark_parser_free")
+private func freeMarkdownParser(_ parser: OpaquePointer)
 
 private enum TaskSyntax {
     // Standard task lists use [ ] and [x]. [*] is accepted as a checked marker too.
@@ -80,9 +103,24 @@ func renderMarkdown(_ markdown: String) -> String {
     }
 
     let prepared = lines.joined(separator: "\n")
-    guard let rendered = prepared.withCString({ pointer in
-        cmarkMarkdownToHTML(pointer, prepared.utf8.count, 0)
-    }) else {
+    registerGFMExtensions()
+    guard let parser = newMarkdownParser(0) else {
+        return "<p>This document could not be rendered.</p>"
+    }
+    defer { freeMarkdownParser(parser) }
+    for name in ["table", "strikethrough", "autolink", "tagfilter"] {
+        if let extensionPointer = name.withCString({ findGFMExtension($0) }) {
+            _ = attachGFMExtension(parser, extensionPointer)
+        }
+    }
+    prepared.withCString { pointer in
+        feedMarkdownParser(parser, pointer, prepared.utf8.count)
+    }
+    guard let document = finishMarkdownParser(parser) else {
+        return "<p>This document could not be rendered.</p>"
+    }
+    defer { freeMarkdownNode(document) }
+    guard let rendered = renderGFMHTML(document, 0, parserExtensions(parser)) else {
         return "<p>This document could not be rendered.</p>"
     }
     defer { free(rendered) }
