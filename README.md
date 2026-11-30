@@ -7,7 +7,7 @@
 
   Open a `.md` file, settle into a clean reading view, and make changes whenever inspiration strikes.
 
-  [Download for macOS](https://github.com/erwinbierens/Morrow/releases/tag/v0.2.0) · [Explore the source](https://github.com/erwinbierens/Morrow)
+  [Download for macOS](https://github.com/erwinbierens/Morrow/releases/tag/v0.2.1) · [Explore the source](https://github.com/erwinbierens/Morrow)
 </div>
 
 ---
@@ -28,7 +28,7 @@
 2. Run the installer, then open **Morrow** from Applications.
 3. Choose **Open File** or press **⌘O** to open a Markdown file.
 
-**macOS says “Morrow.pkg Not Opened”?** This preview installer is not yet notarized. After trying to open it, choose **Done**, then open **System Settings → Privacy & Security**. Scroll to **Security**, click **Open Anyway** for Morrow, and confirm **Open**. macOS may ask for your password. The option is available for about an hour after the blocked attempt. Only do this for the package you downloaded from this repository. See [Apple's instructions](https://support.apple.com/en-us/102445).
+The v0.2.1 installer is signed with Developer ID and notarized by Apple. If you downloaded an older unsigned preview, use the new installer instead.
 
 Need a quick look at some text? **Paste Markdown** (⌘⇧V) opens a preview of what's on your clipboard. To change a document, choose **Edit**; the source and preview appear side by side.
 
@@ -69,13 +69,13 @@ zsh build.sh
 zsh package.sh
 ```
 
-The included installer was built for Apple Silicon and tested on macOS 27.2. This preview supports standard CommonMark; Markdown tables and local images are not yet supported. The app is signed locally for testing, while the installer is unsigned and not notarized. macOS may ask you to allow it through **Privacy & Security → Open Anyway**.
+The included installer was built for Apple Silicon and tested on macOS 27.2. This preview supports standard CommonMark; Markdown tables and local images are not yet supported. `build.sh` creates a local test build; `release.sh` creates the signed, notarized installer.
 
 ### Signed releases
 
 For future releases, install both **Developer ID Application** and **Developer ID Installer** certificates in your macOS keychain and create a `notarytool` keychain profile. Set `MORROW_APP_IDENTITY`, `MORROW_INSTALLER_IDENTITY`, and `MORROW_NOTARY_PROFILE` to their names, then run `zsh release.sh`. The script signs the app and package, submits the package to Apple for notarization, staples the ticket, checks Gatekeeper acceptance, and prints the package checksum. Upload the resulting `Morrow.pkg` to a new GitHub release.
 
-See [Apple's notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) for certificate and profile setup. The current v0.2.0 release remains an unsigned preview.
+See [Apple's notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) for certificate and profile setup. The v0.2.1 release was accepted by Apple's notary service and passed Gatekeeper's installer check.
 
 ---
 
